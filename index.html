@@ -671,6 +671,26 @@ function leerPoderes() {
   }
 }
 
+// ===== Controles de cámara =====
+let giroSuave = false;
+const pulsados = new Set();
+const barra = document.createElement('div');
+barra.style.cssText = 'position:fixed;right:12px;bottom:80px;display:flex;gap:8px';
+for (const [id, signo] of [['izq', '◀'], ['arr', '▲'], ['aba', '▼'], ['der', '▶']]) {
+  const b = document.createElement('button');
+  b.textContent = signo;
+  b.style.cssText = 'width:56px;height:56px;font-size:22px;border-radius:12px;border:0;background:#2b2870;color:#fff;touch-action:none;user-select:none;-webkit-user-select:none';
+  b.addEventListener('pointerdown', () => pulsados.add(id));
+  for (const fin of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(fin, () => pulsados.delete(id));
+  barra.append(b);
+}
+document.body.append(barra);
+const botonGiro = boton('Giro suave', -.6, () => {
+  giroSuave = !giroSuave;
+  aviso('Giro ' + (giroSuave ? 'suave' : 'por pasos'));
+});
+botonGiro.position.x = -.9; botones.push(botonGiro);
+
 // Controles
 const teclas = {};
 addEventListener('keydown', e => teclas[e.code] = true);
@@ -688,12 +708,21 @@ function girar(angulo) {
 function mover(dt) {
   let x = !!teclas.KeyD - !!teclas.KeyA;
   let z = !!teclas.KeyS - !!teclas.KeyW;
-  let giro = !!teclas.ArrowRight - !!teclas.ArrowLeft;
+  let giro = 0;
+  if (!renderer.xr.isPresenting) {   // cámara en pantalla: flechas o botones
+    const gx = (!!teclas.ArrowRight || pulsados.has('der')) - (!!teclas.ArrowLeft || pulsados.has('izq'));
+    const gy = (!!teclas.ArrowUp || pulsados.has('arr')) - (!!teclas.ArrowDown || pulsados.has('aba'));
+    if (gx) girar(-gx * 1.8 * dt);
+    camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x + gy * 1.2 * dt, -1.3, 1.3);
+  }
   for (const s of renderer.xr.getSession()?.inputSources ?? []) {
     const ejes = s.gamepad?.axes;
     if (!ejes) continue;
     if (s.handedness === 'left') { x += zona(ejes[2]); z += zona(ejes[3]); }
-    if (s.handedness === 'right') giro += Math.abs(ejes[2]) > .7 ? Math.sign(ejes[2]) : 0;
+    if (s.handedness === 'right') {
+      if (giroSuave) girar(-zona(ejes[2]) * 1.6 * dt);
+      else giro += Math.abs(ejes[2]) > .7 ? Math.sign(ejes[2]) : 0;
+    }
   }
   if (giro && puedeGirar) girar(-Math.sign(giro) * GIRO);
   puedeGirar = !giro;
