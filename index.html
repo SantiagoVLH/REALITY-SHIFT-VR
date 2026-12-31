@@ -16,7 +16,7 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: joystick izquierdo camina, derecho gira. Agarre: tomar. A/X: menú. B/Y: duplicar. PC: WASD, flechas, M.</div>
+<div id="info">Quest: joystick izquierdo camina, derecho gira. Agarre: tomar. PC: WASD, arrastrar para mirar, clic para tomar/lanzar, E soltar, C duplicar, M menú.</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
@@ -259,7 +259,7 @@ const mundos = [
 let zona_ = -1, espera = 0;   // -1 = hub
 const cabezaPos = () => camera.getWorldPosition(new THREE.Vector3());
 function cambiarZona(i) {
-  manos.forEach(soltar);
+  manos.forEach(soltar); soltar(raton);
   zona_ = i; espera = 1.5;
   hub.visible = i < 0;
   mundos.forEach((m, k) => m.grupo.visible = k === i);
@@ -319,7 +319,7 @@ function duplicar(m) {
   c.userData.grupo.add(c); objetos.push(c);
 }
 function borrarCopias() {
-  manos.forEach(soltar);
+  manos.forEach(soltar); soltar(raton);
   for (let i = objetos.length - 1; i >= 0; i--) {
     const o = objetos[i];
     if (o.userData.copia && o.userData.zona === zona_) { o.removeFromParent(); objetos.splice(i, 1); }
@@ -410,23 +410,126 @@ function alternarMenu() {
   menu.lookAt(c.x, menu.position.y, c.z);
 }
 function elegir(raycaster) {
-  if (!menu.visible) return;
+  if (!menu.visible) {   // hablar con un bot
+    const b = bots.find(b => b.zona === zona_ && raycaster.intersectObject(b.cuerpo, true).length);
+    if (b) hablar(b, b.i + 1);
+    return;
+  }
   menu.updateMatrixWorld(true);
   const toque = raycaster.intersectObjects(botones)[0];
   if (toque) toque.object.userData.accion();
 }
 addEventListener('keydown', e => { if (e.code === 'KeyM') alternarMenu(); });
-renderer.domElement.addEventListener('pointerdown', e => {
-  const r = new THREE.Raycaster();
-  r.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
-  elegir(r);
-});
 let botonMenu = false;
 function leerBotonMenu() {
   const ahora = [...renderer.xr.getSession()?.inputSources ?? []].some(s => s.gamepad?.buttons[4]?.pressed);
   if (ahora && !botonMenu) alternarMenu();
   botonMenu = ahora;
 }
+
+// ===== Ratón y pantalla táctil =====
+const raton = { agarre: new THREE.Group(), v: new THREE.Vector3(), obj: null };
+raton.agarre.position.set(.2, -.2, -.6); camera.add(raton.agarre);
+camera.rotation.order = 'YXZ';
+const lienzo3d = renderer.domElement;
+lienzo3d.style.touchAction = 'none';
+let toqueInicio = null, arrastre = 0;
+lienzo3d.addEventListener('pointerdown', e => { toqueInicio = [e.clientX, e.clientY]; arrastre = 0; });
+addEventListener('pointermove', e => {
+  if (!toqueInicio || renderer.xr.isPresenting) return;
+  const dx = e.clientX - toqueInicio[0], dy = e.clientY - toqueInicio[1];
+  toqueInicio = [e.clientX, e.clientY]; arrastre += Math.abs(dx) + Math.abs(dy);
+  girar(-dx * .004);
+  camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x - dy * .004, -1.3, 1.3);
+});
+addEventListener('pointerup', e => {
+  const clic = toqueInicio && arrastre < 8;
+  toqueInicio = null;
+  if (!clic || renderer.xr.isPresenting) return;
+  scene.updateMatrixWorld();
+  const r = new THREE.Raycaster();
+  r.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  if (menu.visible) return elegir(r);
+  if (raton.obj) {   // lanzar hacia donde miras
+    camera.getWorldDirection(raton.v).multiplyScalar(4).y += 1;
+    return soltar(raton);
+  }
+  const toque = r.intersectObjects(objetos.filter(o => o.userData.zona === zona_))[0];
+  if (toque && toque.distance < 5) {
+    raton.obj = toque.object; raton.obj.userData.mano = raton;
+    raton.agarre.attach(raton.obj); raton.obj.position.set(0, 0, 0);
+  } else elegir(r);
+});
+addEventListener('keydown', e => {
+  if (e.code === 'KeyE') { raton.v.set(0, 0, 0); soltar(raton); }
+  if (e.code === 'KeyC') duplicar(raton);
+});
+
+// ===== Bots que hablan =====
+const bots = [];
+function hablar(b, i) {
+  b.i = i % b.lineas.length;
+  const g = b.lienzo.getContext('2d'), texto = b.lineas[b.i];
+  g.fillStyle = '#10153f'; g.fillRect(0, 0, 512, 256);
+  g.fillStyle = '#8ff5ff'; g.font = 'bold 34px system-ui'; g.textAlign = 'center';
+  g.fillText(b.nombre, 256, 44);
+  g.fillStyle = '#ffffff'; g.font = '30px system-ui';
+  let linea = '', y = 96;
+  for (const p of texto.split(' ')) {
+    if ((linea + p).length > 28) { g.fillText(linea, 256, y); linea = ''; y += 40; }
+    linea += p + ' ';
+  }
+  g.fillText(linea, 256, y);
+  b.textura.needsUpdate = true;
+  const voz = globalThis.speechSynthesis;   // si el navegador no tiene voz, queda el texto
+  if (voz && b.cerca) {
+    voz.cancel();
+    const u = new SpeechSynthesisUtterance(texto);
+    u.lang = 'es-MX'; voz.speak(u);
+  }
+}
+function bot(zona, x, z, color, nombre, lineas) {
+  const cuerpo = new THREE.Group();
+  (zona < 0 ? hub : mundos[zona].grupo).add(cuerpo);
+  cuerpo.position.set(x, 0, z);
+  const metal = new THREE.MeshStandardMaterial({ color: 0xc9d2e8, metalness: .4, roughness: .4 });
+  agregar(new THREE.CapsuleGeometry(.22, .45, 4, 12), metal, 0, .75, 0, cuerpo);
+  agregar(new THREE.SphereGeometry(.23, 20, 14), metal, 0, 1.4, 0, cuerpo);
+  for (const lado of [-.08, .08]) agregar(new THREE.SphereGeometry(.04, 8, 6), basico(color), lado, 1.43, .21, cuerpo);
+  for (const lado of [-.32, .32]) agregar(new THREE.CapsuleGeometry(.06, .3, 3, 8), mat(color, .2), lado, .8, 0, cuerpo);
+  agregar(new THREE.TorusGeometry(.2, .03, 8, 24), basico(color), 0, .2, 0, cuerpo).rotation.x = Math.PI / 2;
+  const lienzo = document.createElement('canvas');
+  lienzo.width = 512; lienzo.height = 256;
+  const textura = new THREE.CanvasTexture(lienzo);
+  textura.colorSpace = THREE.SRGBColorSpace;
+  agregar(new THREE.PlaneGeometry(1.3, .65), new THREE.MeshBasicMaterial({ map: textura }), 0, 2.1, 0, cuerpo);
+  const b = { zona, cuerpo, nombre, lineas, lienzo, textura, i: 0, cerca: false };
+  hablar(b, 0);
+  bots.push(b);
+}
+bot(-1, -1.3, 2.3, 0x5fe0ff, 'NOVA, tu guía', [
+  'Hola, soy Nova. Acércate y tócame o usa el gatillo para seguir el tutorial.',
+  'Camina con el joystick izquierdo o las teclas W A S D.',
+  'Gira con el joystick derecho. En compu, arrastra con el ratón.',
+  'Toma objetos con el botón lateral. En compu, haz clic en ellos.',
+  'En compu, otro clic lanza y la tecla E suelta.',
+  'Abre el menú con A, X o la tecla M.',
+  'Cruza un portal. En esos mundos duplicas con B, Y o la tecla C.']);
+bot(0, -1.5, 2, 0xff6a3d, 'Ascua', ['Bienvenido al mundo de fuego.', 'Prueba a lanzar las brasas de la mesa.']);
+bot(1, -1.5, 2, 0x9fe8ff, 'Escarcha', ['Aquí todo está congelado.', 'Toma una bola de nieve y lánzala lejos.']);
+bot(2, -1.5, 2, 0x7dff8a, 'Liana', ['Las ruinas están más allá del río.', 'Los cocos se pueden duplicar.']);
+bot(3, -1.5, 2, 0xc77dff, 'Órbita', ['Estás flotando entre las estrellas.', 'Los orbes brillan. Duplica uno.']);
+animados.push({ zona: scene, f: t => {
+  const c = cabezaPos();
+  for (const b of bots) {
+    if (b.zona !== zona_) { b.cerca = false; continue; }
+    const p = b.cuerpo.position;
+    p.y = Math.sin(t * 2) * .04;
+    b.cuerpo.rotation.y = Math.atan2(c.x - p.x, c.z - p.z);
+    const cerca = Math.hypot(c.x - p.x, c.z - p.z) < 2;
+    if (cerca !== b.cerca) { b.cerca = cerca; if (cerca) hablar(b, b.i); }
+  }
+}});
 
 // ===== Superpoderes: estructura, todavía SIN implementar =====
 // Cada uno tendrá activar() y desactivar(). "poder" ya controla tiempo y gravedad de los objetos.
