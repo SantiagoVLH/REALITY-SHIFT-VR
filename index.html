@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reality Shift VR: Hub Dimensional</title>
+<style>
+  body{margin:0;overflow:hidden;background:#0b0a2a;color:#eef;font:16px system-ui,sans-serif}
+  #info{position:fixed;top:12px;left:12px;right:12px;pointer-events:none}
+</style>
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="info">Quest: joystick izquierdo camina, derecho gira. Agarre: tomar. A/X: menú. B/Y: duplicar. PC: WASD, flechas, M.</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// Ajustes
+const RADIO = 11, VELOCIDAD = 2, GIRO = Math.PI / 6;
+const PORTALES = [
+  { nombre: 'Mundo de fuego', color: 0xff6a3d },
+  { nombre: 'Mundo de hielo', color: 0x5fe0ff },
+  { nombre: 'Mundo selva',    color: 0x7dff8a },
+  { nombre: 'Mundo vacío',    color: 0xc77dff }
+];
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.xr.setFoveation(1);
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0a2a);
+scene.fog = new THREE.Fog(0x0b0a2a, 12, 40);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+camera.position.y = 1.6;
+const jugador = new THREE.Group();   // mover esto, nunca la cámara
+jugador.position.z = 4;
+jugador.add(camera);
+scene.add(jugador);
+
+scene.add(new THREE.HemisphereLight(0xaabbff, 0x221133, 2));
+
+const mat = (color, brillo = 0) =>
+  new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: brillo });
+function agregar(geo, material, x = 0, y = 0, z = 0, padre = scene) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  padre.add(m);
+  return m;
+}
+
+// Plataforma
+agregar(new THREE.CylinderGeometry(RADIO + .5, RADIO - 1, 1, 48), mat(0x25235a), 0, -.5);
+for (const r of [2, 5, 8, RADIO]) {
+  agregar(new THREE.TorusGeometry(r, .03, 6, 96), mat(0x6c63ff, 1), 0, .01).rotation.x = Math.PI / 2;
+}
+
+// Cristal central
+const cristal = agregar(new THREE.OctahedronGeometry(.6), mat(0xffffff, .5), 0, 2.4);
+
+function letrero(texto, color, fondo) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  if (fondo) { g.fillStyle = fondo; g.fillRect(0, 0, 512, 128); }
+  g.font = 'bold 44px system-ui';
+  g.textAlign = 'center';
+  g.fillStyle = '#' + color.toString(16).padStart(6, '0');
+  g.fillText(texto, 256, 80);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.PlaneGeometry(2.4, .6),
+    new THREE.MeshBasicMaterial({ map: t, transparent: true }));
+}
+
+// Portales en semicírculo
+const portales = PORTALES.map((p, i) => {
+  const a = -Math.PI / 2.5 + i * (Math.PI / 3.75);
+  const g = new THREE.Group();
+  g.position.set(Math.sin(a) * 8, 0, -Math.cos(a) * 8);
+  g.rotation.y = -a;
+  scene.add(g);
+  agregar(new THREE.TorusGeometry(1.3, .14, 12, 48), mat(p.color, .8), 0, 1.5, 0, g);
+  const disco = agregar(new THREE.CircleGeometry(1.2, 48),
+    new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: .25, side: THREE.DoubleSide }),
+    0, 1.5, 0, g);
+  const texto = letrero(p.nombre, p.color);
+  texto.position.y = 3.3;
+  g.add(texto);
+  return { grupo: g, disco };
+});
+
+// Estrellas
+const pts = [];
+for (let i = 0; i < 600; i++) {
+  pts.push(...new THREE.Vector3().randomDirection().multiplyScalar(30 + Math.random() * 20).toArray());
+}
+const geoE = new THREE.BufferGeometry();
+geoE.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+scene.add(new THREE.Points(geoE, new THREE.PointsMaterial({ size: .12, color: 0xffffff, fog: false })));
+
+// ===== Hub mejorado =====
+const hub = new THREE.Group();
+scene.children.filter(o => o !== jugador && !o.isLight).forEach(o => hub.add(o));
+scene.add(hub);
+const azar = (a, b) => a + Math.random() * (b - a);
+const basico = (color, opacity = 1) => new THREE.MeshBasicMaterial({ color, opacity, transparent: opacity < 1, side: THREE.DoubleSide });
+const animados = [];   // funciones (t, dt) de la zona activa o del hub
+
+function varios(padre, geo, material, n, colocar) {   // una sola llamada de dibujo
+  const m = new THREE.InstancedMesh(geo, material, n), o = new THREE.Object3D();
+  for (let i = 0; i < n; i++) {
+    o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1);
+    colocar(o, i); o.updateMatrix(); m.setMatrixAt(i, o.matrix);
+  }
+  padre.add(m);
+  return m;
+}
+function enAnillo(o, rMin, rMax, y) {
+  const a = azar(0, Math.PI * 2), r = azar(rMin, rMax);
+  o.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+}
+function particulas(padre, color, n, vel, size) {
+  const v = [];
+  for (let i = 0; i < n; i++) v.push(azar(-12, 12), azar(0, 7), azar(-12, 12));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  padre.add(new THREE.Points(g, new THREE.PointsMaterial({ color, size })));
+  animados.push({ zona: padre, f: (t, dt) => {
+    const p = g.attributes.position;
+    for (let i = 0; i < n; i++) p.setY(i, (p.getY(i) + vel * dt + 7) % 7);
+    p.needsUpdate = true;
+  }});
+}
+
+particulas(hub, 0x8f8bff, 250, .25, .04);
+const luz = new THREE.PointLight(0x9a8cff, 25, 14);
+luz.position.y = 2.4; hub.add(luz);
+const jaula = agregar(new THREE.IcosahedronGeometry(1), new THREE.MeshBasicMaterial({ color: 0x8ff5ff, wireframe: true }), 0, 2.4, 0, hub);
+const anillos = [1.35, 1.6].map(r => agregar(new THREE.TorusGeometry(r, .025, 6, 64), basico(0x6c63ff), 0, 2.4, 0, hub));
+agregar(new THREE.CylinderGeometry(.9, 1.2, .5, 8), mat(0x3a3780), 0, .25, 0, hub);
+for (const [geo, material, r, y] of [
+  [new THREE.BoxGeometry(.5, 4, .5), mat(0x34317a), 10, 2],
+  [new THREE.BoxGeometry(.08, 3.4, .56), basico(0x5fe0ff), 9.97, 2],
+  [new THREE.BoxGeometry(1.1, .7, .04), basico(0x5fe0ff, .35), 9.2, 1.4]
+]) varios(hub, geo, material, 12, (o, i) => {
+  const a = i * Math.PI / 6 + Math.PI / 12;
+  o.position.set(Math.sin(a) * r, y, Math.cos(a) * r); o.rotation.y = a;
+});
+animados.push({ zona: hub, f: t => {
+  jaula.rotation.set(t * .2, -t * .3, 0);
+  anillos[0].rotation.set(t * .6, t * .4, 0);
+  anillos[1].rotation.set(-t * .3, 0, t * .5);
+}});
+
+// ===== Mundos (se ocultan los que no se usan) =====
+const RETORNO = new THREE.Vector3(0, 0, 7);
+function mundo(cielo, suelo, decorar) {
+  const g = new THREE.Group();
+  g.visible = false; scene.add(g);
+  agregar(new THREE.CylinderGeometry(RADIO + .5, RADIO, .4, 48), new THREE.MeshStandardMaterial({ color: suelo, map: grano, bumpMap: grano, roughness: 1 }), 0, -.2, 0, g);
+  agregar(new THREE.TorusGeometry(1.3, .14, 8, 32), basico(0x9a8cff), RETORNO.x, 1.5, RETORNO.z, g);
+  agregar(new THREE.CircleGeometry(1.2, 32), basico(0x9a8cff, .35), RETORNO.x, 1.5, RETORNO.z, g);
+  const l = letrero('Volver al HUB', 0xffffff);
+  l.position.set(0, 3.3, RETORNO.z); l.rotation.y = Math.PI; g.add(l);
+  decorar(g);
+  return { grupo: g, cielo };
+}
+const cono = (r, h, n = 7) => new THREE.ConeGeometry(r, h, n);
+// relieve irregular y repetible, sin grietas entre caras
+function rugoso(geo, fuerza) {
+  const p = geo.attributes.position;
+  const h = n => { const q = Math.sin(n) * 43758.5453; return q - Math.floor(q) - .5; };
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const n = Math.round(x * 100) * 12.9 + Math.round(y * 100) * 78.2 + Math.round(z * 100) * 37.7;
+    p.setXYZ(i, x + h(n) * fuerza, y + h(n + 1) * fuerza, z + h(n + 2) * fuerza);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+// textura de grano generada en el momento (sin descargar imágenes)
+const lienzo = document.createElement('canvas');
+lienzo.width = lienzo.height = 256;
+const gx = lienzo.getContext('2d');
+for (let i = 0; i < 4096; i++) {
+  const v = Math.floor(azar(120, 255));
+  gx.fillStyle = `rgb(${v},${v},${v})`;
+  gx.fillRect((i % 64) * 4, Math.floor(i / 64) * 4, 4, 4);
+}
+const grano = new THREE.CanvasTexture(lienzo);
+grano.wrapS = grano.wrapT = THREE.RepeatWrapping;
+grano.repeat.set(5, 5);
+grano.colorSpace = THREE.SRGBColorSpace;
+const roca = (color, brillo = 0, aspereza = .95) => new THREE.MeshStandardMaterial(
+  { color, emissive: color, emissiveIntensity: brillo, roughness: aspereza, flatShading: true });
+const montes = (g, color, punta) => {
+  const geo = rugoso(new THREE.ConeGeometry(4, 8, 14, 8), .7);
+  const base = new THREE.Color(color), cima = new THREE.Color(punta), p = geo.attributes.position, c = [];
+  for (let i = 0; i < p.count; i++) c.push(...(p.getY(i) > 1.8 ? cima : base).toArray());
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+  varios(g, geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }), 16, (o, i) => {
+    const e = azar(.7, 1.5), ang = i * Math.PI / 8, r = azar(17, 22);
+    o.position.set(Math.cos(ang) * r, 4 * e - 1, Math.sin(ang) * r); o.scale.setScalar(e); o.rotation.y = azar(0, 6);
+  });
+};
+const sol = new THREE.DirectionalLight(0xfff0dd, 1.5);
+sol.position.set(5, 10, 3); scene.add(sol);
+const mundos = [
+  mundo(0x2a0804, 0x2b1712, g => {      // fuego
+    montes(g, 0x3a1c16, 0xff4a10);
+    varios(g, new THREE.CircleGeometry(1, 16), basico(0xff5a14), 14, o => {
+      enAnillo(o, 3, 10, .02); o.rotation.x = -Math.PI / 2; o.scale.setScalar(azar(.4, 1.3));
+    });
+    particulas(g, 0xffa030, 350, .8, .07);
+  }),
+  mundo(0x16314f, 0xcfeaff, g => {      // hielo
+    montes(g, 0x6f93b8, 0xffffff);
+    varios(g, new THREE.OctahedronGeometry(.6), mat(0x8fe4ff, .25), 40, o => {
+      enAnillo(o, 5, 10.5, .7); o.scale.set(1, azar(1, 3), 1);
+    });
+    varios(g, new THREE.BoxGeometry(1, 3, 1), mat(0xaadfff, .1), 6, o => enAnillo(o, 11.5, 13, 1.5));
+    particulas(g, 0xffffff, 400, -.6, .05);
+  }),
+  mundo(0x0d2b22, 0x23491f, g => {      // selva
+    montes(g, 0x1d3b24, 0x2f6b35);
+    const arboles = [...Array(45)].map(() => { const o = new THREE.Object3D(); enAnillo(o, 7, 14, 0); return o.position; });
+    for (const [geo, color, y] of [[new THREE.CylinderGeometry(.15, .25, 2.4, 6), 0x5b3a20, 1.2], [rugoso(new THREE.IcosahedronGeometry(1.3, 1), .35), 0x2e8b3a, 3.2]])
+      varios(g, geo, mat(color), 45, (o, i) => o.position.copy(arboles[i]).setY(y));
+    agregar(new THREE.PlaneGeometry(2, 20), basico(0x2aa7c9, .8), -4, .02, 0, g).rotation.x = -Math.PI / 2;
+    varios(g, new THREE.CylinderGeometry(.35, .4, 1, 8), mat(0x8c8a70), 8, (o, i) => {
+      const h = azar(1, 3); o.position.set(3 + (i % 2) * 2.5, h / 2, -6 + Math.floor(i / 2) * 2); o.scale.y = h;
+    });
+    agregar(new THREE.BoxGeometry(3.4, .4, .8), mat(0x77755f), 4.2, 3.1, -6, g);
+    particulas(g, 0xd8ff6a, 120, .15, .05);
+  }),
+  mundo(0x02010a, 0x1b1438, g => {      // vacío
+    const flotan = new THREE.Group(); g.add(flotan);
+    varios(flotan, new THREE.DodecahedronGeometry(1), mat(0x6a4a9c, .2), 45, o => {
+      enAnillo(o, 13, 24, azar(-4, 9)); o.rotation.set(azar(0, 6), azar(0, 6), 0); o.scale.setScalar(azar(.3, 1.5));
+    });
+    const aro = agregar(new THREE.TorusGeometry(6, .15, 8, 64), basico(0xc77dff), 0, 8, -12, g);
+    particulas(g, 0xffffff, 600, .05, .06);
+    animados.push({ zona: g, f: t => { flotan.rotation.y = t * .03; aro.rotation.set(t * .2, t * .15, 0); } });
+  })
+];
+
+// ===== Zonas y portales =====
+let zona_ = -1, espera = 0;   // -1 = hub
+const cabezaPos = () => camera.getWorldPosition(new THREE.Vector3());
+function cambiarZona(i) {
+  manos.forEach(soltar);
+  zona_ = i; espera = 1.5;
+  hub.visible = i < 0;
+  mundos.forEach((m, k) => m.grupo.visible = k === i);
+  const cielo = i < 0 ? 0x0b0a2a : mundos[i].cielo;
+  scene.background.setHex(cielo); scene.fog.color.setHex(cielo);
+  const c = cabezaPos().sub(jugador.position);   // deja la cabeza en el punto de llegada
+  jugador.position.set(-c.x, 0, 4 - c.z);
+}
+function revisarPortales(dt) {
+  espera -= dt;
+  if (espera > 0) return;
+  const c = cabezaPos();
+  const toca = p => Math.hypot(c.x - p.x, c.z - p.z) < 1;
+  if (zona_ < 0) portales.forEach((p, i) => { if (toca(p.grupo.position)) cambiarZona(i); });
+  else if (toca(RETORNO)) cambiarZona(-1);
+}
+
+// ===== Objetos agarrables (en el hub) =====
+const poder = { escalaTiempo: 1, gravedad: -9.8 };
+const MESA = new THREE.Vector3(1.2, .9, 3);
+agregar(new THREE.CylinderGeometry(.5, .3, MESA.y, 16), mat(0x44408f), MESA.x, MESA.y / 2, MESA.z, hub);
+const objetos = [0xff6a3d, 0x5fe0ff, 0x7dff8a, 0xffe066].map((color, i) => {
+  const o = agregar(i % 2 ? new THREE.SphereGeometry(.09, 16, 12) : new THREE.BoxGeometry(.16, .16, .16),
+    mat(color, .35), 0, 0, 0, hub);
+  o.userData = { inicio: new THREE.Vector3(MESA.x + (i % 2 - .5) * .35, MESA.y + .09, MESA.z + (i > 1 ? .17 : -.17)), v: new THREE.Vector3(), mano: null };
+  o.position.copy(o.userData.inicio);
+  return o;
+});
+objetos.forEach(o => Object.assign(o.userData, { zona: -1, grupo: hub }));
+const piedra = (r, f) => rugoso(new THREE.IcosahedronGeometry(r, 1), f);
+const TEMAS = [
+  [[piedra(.1, .05), roca(0x2a1a16)], [new THREE.OctahedronGeometry(.11), roca(0xff5a14, .8, .3)]],   // roca volcánica, brasa
+  [[new THREE.ConeGeometry(.07, .24, 6), roca(0x9fe8ff, .3, .1)], [piedra(.09, .01), roca(0xf4fbff)]], // carámbano, bola de nieve
+  [[piedra(.09, .015), roca(0x6b4423)], [new THREE.CylinderGeometry(.05, .08, .22, 6), roca(0xc9a227, .15, .35)]], // coco, ídolo
+  [[piedra(.1, .06), roca(0x6d6478)], [new THREE.SphereGeometry(.09, 16, 12), roca(0xc77dff, .9, .2)]]  // meteorito, orbe
+];
+TEMAS.forEach((tipos, z) => {
+  const g = mundos[z].grupo;
+  agregar(rugoso(new THREE.CylinderGeometry(.5, .45, MESA.y, 12, 3), .04), roca([0x3a241e, 0x9cc4dd, 0x77755f, 0x3a2b5c][z]), MESA.x, MESA.y / 2, MESA.z, g);
+  for (let i = 0; i < 4; i++) {
+    const [geo, material] = tipos[i % 2];
+    const o = agregar(geo, material, 0, 0, 0, g);
+    o.userData = { zona: z, grupo: g, v: new THREE.Vector3(), mano: null,
+      inicio: new THREE.Vector3(MESA.x + (i % 2 - .5) * .35, MESA.y + .13, MESA.z + (i > 1 ? .17 : -.17)) };
+    o.position.copy(o.userData.inicio);
+  objetos.push(o);
+  }
+});
+const MAX_COPIAS = 12;
+function duplicar(m) {
+  const o = m.obj;
+  if (!o || zona_ < 0 || objetos.filter(x => x.userData.copia && x.userData.zona === zona_).length >= MAX_COPIAS) return;
+  const c = new THREE.Mesh(o.geometry, o.material);
+  o.getWorldPosition(c.position); o.getWorldQuaternion(c.quaternion);
+  c.position.y += .2;
+  c.userData = { zona: zona_, grupo: o.userData.grupo, v: new THREE.Vector3(), mano: null, copia: true, inicio: o.userData.inicio };
+  c.userData.grupo.add(c); objetos.push(c);
+}
+function borrarCopias() {
+  manos.forEach(soltar);
+  for (let i = objetos.length - 1; i >= 0; i--) {
+    const o = objetos[i];
+    if (o.userData.copia && o.userData.zona === zona_) { o.removeFromParent(); objetos.splice(i, 1); }
+  }
+}
+function leerDuplicar() {
+  for (const m of manos) {
+    const ahora = !!m.entrada?.gamepad?.buttons[5]?.pressed;
+    if (ahora && !m.pulsado) duplicar(m);
+    m.pulsado = ahora;
+  }
+}
+const manos = [0, 1].map(i => {
+  const agarre = renderer.xr.getControllerGrip(i), rayo = renderer.xr.getController(i);
+  jugador.add(agarre, rayo);
+  agregar(new THREE.SphereGeometry(.035, 12, 8), mat(0x9a8cff, .6), 0, 0, 0, agarre);
+  const laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -2)]),
+    new THREE.LineBasicMaterial({ color: 0x8ff5ff }));
+  laser.visible = false; rayo.add(laser);
+  const m = { agarre, rayo, laser, obj: null, antes: new THREE.Vector3(), v: new THREE.Vector3() };
+  rayo.addEventListener('squeezestart', () => agarrar(m));
+  rayo.addEventListener('squeezeend', () => soltar(m));
+  rayo.addEventListener('connected', e => m.entrada = e.data);
+  rayo.addEventListener('disconnected', () => { soltar(m); m.entrada = null; });
+  rayo.addEventListener('selectstart', () => {
+    const origen = rayo.getWorldPosition(new THREE.Vector3());
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(rayo.getWorldQuaternion(new THREE.Quaternion()));
+    elegir(new THREE.Raycaster(origen, dir));
+  });
+  return m;
+});
+function agarrar(m) {
+  if (m.obj) return;
+  const p = m.agarre.getWorldPosition(new THREE.Vector3());
+  const o = objetos.find(o => o.userData.zona === zona_ && o.getWorldPosition(new THREE.Vector3()).distanceTo(p) < .22);
+  if (!o) return;
+  manos.forEach(x => { if (x.obj === o) x.obj = null; });
+  m.obj = o; o.userData.mano = m; m.agarre.attach(o);
+}
+function soltar(m) {
+  const o = m.obj;
+  if (!o) return;
+  o.userData.grupo.attach(o); o.userData.mano = null; o.userData.v.copy(m.v); m.obj = null;
+}
+function fisica(dt) {
+  for (const m of manos) {
+    const p = m.agarre.getWorldPosition(new THREE.Vector3());
+    if (dt > 0) m.v.lerp(p.clone().sub(m.antes).divideScalar(dt), .5);
+    m.antes.copy(p);
+  }
+  const h = dt * poder.escalaTiempo;
+  for (const o of objetos) {
+    const { v, mano, inicio } = o.userData, p = o.position;
+    if (mano || o.userData.zona !== zona_) continue;
+    const yAntes = p.y;
+    v.y += poder.gravedad * h;
+    p.addScaledVector(v, h);
+    const enMesa = Math.hypot(p.x - MESA.x, p.z - MESA.z) < .5 && yAntes >= MESA.y + .07;
+    const piso = (enMesa ? MESA.y : 0) + .09;
+    if (p.y < piso && Math.hypot(p.x, p.z) < RADIO) {
+      p.y = piso; v.y = Math.abs(v.y) > .6 ? -v.y * .5 : 0; v.x *= .92; v.z *= .92;
+    }
+    if (p.y < -5 || p.length() > 30) { p.copy(inicio); v.set(0, 0, 0); }
+  }
+}
+
+// ===== Menú holográfico =====
+const menu = new THREE.Group(), ayuda = new THREE.Group();
+menu.visible = ayuda.visible = false; scene.add(menu); menu.add(ayuda);
+function boton(texto, y, accion) {
+  const b = letrero(texto, 0x8ff5ff, 'rgba(20,25,90,.9)');
+  b.scale.setScalar(.35); b.position.y = y; b.userData.accion = accion; menu.add(b);
+  return b;
+}
+const botones = ['HUB', 'Fuego', 'Hielo', 'Selva', 'Vacío'].map((n, i) =>
+  boton(n, .55 - i * .23, () => { cambiarZona(i - 1); menu.visible = false; }));
+botones.push(boton('Borrar copias', -1.06, borrarCopias), boton('Controles', -.6, () => ayuda.visible = !ayuda.visible),
+  boton('Cerrar', -.83, () => menu.visible = false));
+['Izq: caminar', 'Der: girar', 'Agarre lateral: tomar', 'Gatillo: elegir', 'A o X: menú', 'B o Y: duplicar'].forEach((t, i) => {
+  const l = letrero(t, 0xffffff, 'rgba(10,10,40,.9)');
+  l.scale.setScalar(.33); l.position.set(.88, .4 - i * .2, 0); ayuda.add(l);
+});
+function alternarMenu() {
+  menu.visible = !menu.visible; ayuda.visible = false;
+  if (!menu.visible) return;
+  const c = cabezaPos(), f = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  menu.position.copy(c).addScaledVector(f, 1.5);
+  menu.lookAt(c.x, menu.position.y, c.z);
+}
+function elegir(raycaster) {
+  if (!menu.visible) return;
+  menu.updateMatrixWorld(true);
+  const toque = raycaster.intersectObjects(botones)[0];
+  if (toque) toque.object.userData.accion();
+}
+addEventListener('keydown', e => { if (e.code === 'KeyM') alternarMenu(); });
+renderer.domElement.addEventListener('pointerdown', e => {
+  const r = new THREE.Raycaster();
+  r.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  elegir(r);
+});
+let botonMenu = false;
+function leerBotonMenu() {
+  const ahora = [...renderer.xr.getSession()?.inputSources ?? []].some(s => s.gamepad?.buttons[4]?.pressed);
+  if (ahora && !botonMenu) alternarMenu();
+  botonMenu = ahora;
+}
+
+// ===== Superpoderes: estructura, todavía SIN implementar =====
+// Cada uno tendrá activar() y desactivar(). "poder" ya controla tiempo y gravedad de los objetos.
+const PODERES = {
+  congelarTiempo:    { activar() {}, desactivar() {} },
+  cambiarGravedad:   { activar() {}, desactivar() {} },
+  clonesTemporales:  { activar() {}, desactivar() {} },
+  telequinesis:      { activar() {}, desactivar() {} }
+};
+
+// Controles
+const teclas = {};
+addEventListener('keydown', e => teclas[e.code] = true);
+addEventListener('keyup', e => teclas[e.code] = false);
+let puedeGirar = true;
+const zona = v => Math.abs(v) > .15 ? v : 0;
+
+function girar(angulo) {
+  // gira alrededor de la cabeza para no desplazar al jugador
+  const cabeza = camera.getWorldPosition(new THREE.Vector3());
+  jugador.position.sub(cabeza).applyAxisAngle(THREE.Object3D.DEFAULT_UP, angulo).add(cabeza);
+  jugador.rotation.y += angulo;
+}
+
+function mover(dt) {
+  let x = !!teclas.KeyD - !!teclas.KeyA;
+  let z = !!teclas.KeyS - !!teclas.KeyW;
+  let giro = !!teclas.ArrowRight - !!teclas.ArrowLeft;
+  for (const s of renderer.xr.getSession()?.inputSources ?? []) {
+    const ejes = s.gamepad?.axes;
+    if (!ejes) continue;
+    if (s.handedness === 'left') { x += zona(ejes[2]); z += zona(ejes[3]); }
+    if (s.handedness === 'right') giro += Math.abs(ejes[2]) > .7 ? Math.sign(ejes[2]) : 0;
+  }
+  if (giro && puedeGirar) girar(-Math.sign(giro) * GIRO);
+  puedeGirar = !giro;
+
+  const frente = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const lado = new THREE.Vector3(-frente.z, 0, frente.x);
+  const paso = lado.multiplyScalar(x).addScaledVector(frente, -z);
+  if (paso.lengthSq() > 1) paso.normalize();
+  jugador.position.addScaledVector(paso, VELOCIDAD * dt);
+
+  const d = Math.hypot(jugador.position.x, jugador.position.z);
+  if (d > RADIO - .5) jugador.position.multiplyScalar((RADIO - .5) / d);
+}
+
+const reloj = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(reloj.getDelta(), .05), t = reloj.elapsedTime;
+  mover(dt);
+  leerBotonMenu();
+  leerDuplicar();
+  revisarPortales(dt);
+  fisica(dt);
+  for (const a of animados) if (a.zona.visible) a.f(t, dt * poder.escalaTiempo);
+  for (const m of manos) m.laser.visible = menu.visible;
+  cristal.rotation.y = t * .5;
+  cristal.position.y = 2.4 + Math.sin(t) * .15;
+  const cabeza = camera.getWorldPosition(new THREE.Vector3());
+  for (const p of portales) {
+    const cerca = Math.hypot(cabeza.x - p.grupo.position.x, cabeza.z - p.grupo.position.z) < 2.5;
+    p.disco.material.opacity = cerca ? .7 : .25;
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
