@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reality Shift VR: Hub Dimensional</title>
+<style>
+  body{margin:0;overflow:hidden;background:#0b0a2a;color:#eef;font:16px system-ui,sans-serif}
+  #info{position:fixed;top:12px;left:12px;right:12px;pointer-events:none}
+</style>
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="info">Quest: joystick izquierdo camina, derecho gira. PC: WASD y flechas.</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// Ajustes
+const RADIO = 11, VELOCIDAD = 2, GIRO = Math.PI / 6;
+const PORTALES = [
+  { nombre: 'Mundo de fuego', color: 0xff6a3d },
+  { nombre: 'Mundo de hielo', color: 0x5fe0ff },
+  { nombre: 'Mundo selva',    color: 0x7dff8a },
+  { nombre: 'Mundo vacío',    color: 0xc77dff }
+];
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0a2a);
+scene.fog = new THREE.Fog(0x0b0a2a, 12, 40);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+camera.position.y = 1.6;
+const jugador = new THREE.Group();   // mover esto, nunca la cámara
+jugador.position.z = 4;
+jugador.add(camera);
+scene.add(jugador);
+
+scene.add(new THREE.HemisphereLight(0xaabbff, 0x221133, 2));
+
+const mat = (color, brillo = 0) =>
+  new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: brillo });
+function agregar(geo, material, x = 0, y = 0, z = 0, padre = scene) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  padre.add(m);
+  return m;
+}
+
+// Plataforma
+agregar(new THREE.CylinderGeometry(RADIO + .5, RADIO - 1, 1, 48), mat(0x25235a), 0, -.5);
+for (const r of [2, 5, 8, RADIO]) {
+  agregar(new THREE.TorusGeometry(r, .03, 6, 96), mat(0x6c63ff, 1), 0, .01).rotation.x = Math.PI / 2;
+}
+
+// Cristal central
+const cristal = agregar(new THREE.OctahedronGeometry(.6), mat(0xffffff, .5), 0, 2.4);
+
+function letrero(texto, color) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.font = 'bold 52px system-ui';
+  g.textAlign = 'center';
+  g.fillStyle = '#' + color.toString(16).padStart(6, '0');
+  g.fillText(texto, 256, 80);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.PlaneGeometry(2.4, .6),
+    new THREE.MeshBasicMaterial({ map: t, transparent: true }));
+}
+
+// Portales en semicírculo
+const portales = PORTALES.map((p, i) => {
+  const a = -Math.PI / 2.5 + i * (Math.PI / 3.75);
+  const g = new THREE.Group();
+  g.position.set(Math.sin(a) * 8, 0, -Math.cos(a) * 8);
+  g.rotation.y = -a;
+  scene.add(g);
+  agregar(new THREE.TorusGeometry(1.3, .14, 12, 48), mat(p.color, .8), 0, 1.5, 0, g);
+  const disco = agregar(new THREE.CircleGeometry(1.2, 48),
+    new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: .25, side: THREE.DoubleSide }),
+    0, 1.5, 0, g);
+  const texto = letrero(p.nombre, p.color);
+  texto.position.y = 3.3;
+  g.add(texto);
+  return { grupo: g, disco };
+});
+
+// Estrellas
+const pts = [];
+for (let i = 0; i < 600; i++) {
+  pts.push(...new THREE.Vector3().randomDirection().multiplyScalar(30 + Math.random() * 20).toArray());
+}
+const geoE = new THREE.BufferGeometry();
+geoE.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+scene.add(new THREE.Points(geoE, new THREE.PointsMaterial({ size: .12, color: 0xffffff, fog: false })));
+
+// Controles
+const teclas = {};
+addEventListener('keydown', e => teclas[e.code] = true);
+addEventListener('keyup', e => teclas[e.code] = false);
+let puedeGirar = true;
+const zona = v => Math.abs(v) > .15 ? v : 0;
+
+function girar(angulo) {
+  // gira alrededor de la cabeza para no desplazar al jugador
+  const cabeza = camera.getWorldPosition(new THREE.Vector3());
+  jugador.position.sub(cabeza).applyAxisAngle(THREE.Object3D.DEFAULT_UP, angulo).add(cabeza);
+  jugador.rotation.y += angulo;
+}
+
+function mover(dt) {
+  let x = !!teclas.KeyD - !!teclas.KeyA;
+  let z = !!teclas.KeyS - !!teclas.KeyW;
+  let giro = !!teclas.ArrowRight - !!teclas.ArrowLeft;
+  for (const s of renderer.xr.getSession()?.inputSources ?? []) {
+    const ejes = s.gamepad?.axes;
+    if (!ejes) continue;
+    if (s.handedness === 'left') { x += zona(ejes[2]); z += zona(ejes[3]); }
+    if (s.handedness === 'right') giro += Math.abs(ejes[2]) > .7 ? Math.sign(ejes[2]) : 0;
+  }
+  if (giro && puedeGirar) girar(-Math.sign(giro) * GIRO);
+  puedeGirar = !giro;
+
+  const frente = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const lado = new THREE.Vector3(-frente.z, 0, frente.x);
+  const paso = lado.multiplyScalar(x).addScaledVector(frente, -z);
+  if (paso.lengthSq() > 1) paso.normalize();
+  jugador.position.addScaledVector(paso, VELOCIDAD * dt);
+
+  const d = Math.hypot(jugador.position.x, jugador.position.z);
+  if (d > RADIO) jugador.position.multiplyScalar(RADIO / d);
+}
+
+const reloj = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(reloj.getDelta(), .05), t = reloj.elapsedTime;
+  mover(dt);
+  cristal.rotation.y = t * .5;
+  cristal.position.y = 2.4 + Math.sin(t) * .15;
+  const cabeza = camera.getWorldPosition(new THREE.Vector3());
+  for (const p of portales) {
+    const cerca = Math.hypot(cabeza.x - p.grupo.position.x, cabeza.z - p.grupo.position.z) < 2.5;
+    p.disco.material.opacity = cerca ? .7 : .25;
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
