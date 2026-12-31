@@ -16,7 +16,7 @@
 </script>
 </head>
 <body>
-<div id="info">Quest: joystick izquierdo camina, derecho gira. Agarre: tomar. PC: WASD, arrastrar para mirar, clic para tomar/lanzar, E soltar, C duplicar, M menú.</div>
+<div id="info">Quest: joystick izquierdo camina, derecho gira. Agarre: tomar. PC: WASD, arrastrar para mirar, clic para tomar/lanzar, E soltar, C duplicar, 1-4 poderes, M menú.</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
@@ -259,7 +259,7 @@ const mundos = [
 let zona_ = -1, espera = 0;   // -1 = hub
 const cabezaPos = () => camera.getWorldPosition(new THREE.Vector3());
 function cambiarZona(i) {
-  manos.forEach(soltar); soltar(raton);
+  manos.forEach(soltar); soltar(raton); cancelarEfectos();
   zona_ = i; espera = 1.5;
   hub.visible = i < 0;
   mundos.forEach((m, k) => m.grupo.visible = k === i);
@@ -344,7 +344,9 @@ const manos = [0, 1].map(i => {
   rayo.addEventListener('squeezeend', () => soltar(m));
   rayo.addEventListener('connected', e => m.entrada = e.data);
   rayo.addEventListener('disconnected', () => { soltar(m); m.entrada = null; });
+  rayo.addEventListener('selectend', () => { if (m.conGatillo) { m.conGatillo = false; soltar(m); } });
   rayo.addEventListener('selectstart', () => {
+    if (!menu.visible) { if (!m.obj) { agarrar(m); m.conGatillo = !!m.obj; if (m.obj) return; } }
     const origen = rayo.getWorldPosition(new THREE.Vector3());
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(rayo.getWorldQuaternion(new THREE.Quaternion()));
     elegir(new THREE.Raycaster(origen, dir));
@@ -398,7 +400,7 @@ const botones = ['HUB', 'Fuego', 'Hielo', 'Selva', 'Vacío'].map((n, i) =>
   boton(n, .55 - i * .23, () => { cambiarZona(i - 1); menu.visible = false; }));
 botones.push(boton('Borrar copias', -1.06, borrarCopias), boton('Controles', -.6, () => ayuda.visible = !ayuda.visible),
   boton('Cerrar', -.83, () => menu.visible = false));
-['Izq: caminar', 'Der: girar', 'Agarre lateral: tomar', 'Gatillo: elegir', 'A o X: menú', 'B o Y: duplicar'].forEach((t, i) => {
+['Izq: caminar', 'Der: girar', 'Agarre lateral: tomar', 'Gatillo: elegir', 'A o X: menú', 'B o Y: duplicar', 'Pulsar joystick: poder'].forEach((t, i) => {
   const l = letrero(t, 0xffffff, 'rgba(10,10,40,.9)');
   l.scale.setScalar(.33); l.position.set(.88, .4 - i * .2, 0); ayuda.add(l);
 });
@@ -531,14 +533,143 @@ animados.push({ zona: scene, f: t => {
   }
 }});
 
-// ===== Superpoderes: estructura, todavía SIN implementar =====
-// Cada uno tendrá activar() y desactivar(). "poder" ya controla tiempo y gravedad de los objetos.
-const PODERES = {
-  congelarTiempo:    { activar() {}, desactivar() {} },
-  cambiarGravedad:   { activar() {}, desactivar() {} },
-  clonesTemporales:  { activar() {}, desactivar() {} },
-  telequinesis:      { activar() {}, desactivar() {} }
+// ===== Progreso y misiones =====
+const CLAVE = 'realityshift-v1';
+let progreso = [0, 0, 0, 0];   // bits de cristales recogidos en cada mundo
+try { const g = JSON.parse(localStorage.getItem(CLAVE)); if (Array.isArray(g) && g.length === 4) progreso = g; } catch {}
+let modoPrueba = false;
+const completas = () => progreso.filter(v => v === 7).length;
+const MUNDOS = ['Fuego', 'Hielo', 'Selva', 'Vacío'];
+const coleccion = [];
+mundos.forEach((m, z) => [[-6, 0], [5, -5], [2, -9]].forEach(([x, zz], i) => {
+  const c = agregar(new THREE.OctahedronGeometry(.25), mat(0xffd54a, .8), x, 1.2, zz, m.grupo);
+  c.visible = !(progreso[z] & 1 << i);
+  coleccion.push({ c, z, i });
+}));
+portales.forEach(p => p.grupo.scale.setScalar(1.3));
+
+// ===== Avisos y panel =====
+function cartel(ancho, alto) {
+  const c = document.createElement('canvas');
+  c.width = 640; c.height = Math.round(640 * alto / ancho);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  const malla = new THREE.Mesh(new THREE.PlaneGeometry(ancho, alto),
+    new THREE.MeshBasicMaterial({ map: t, depthTest: false }));
+  malla.renderOrder = 10; malla.visible = false;
+  return { malla, escribir(lineas) {
+    const g = c.getContext('2d');
+    g.fillStyle = '#10153f'; g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = '#ffffff'; g.font = '30px system-ui'; g.textAlign = 'center';
+    lineas.forEach((l, i) => g.fillText(l, 320, 44 + i * 40));
+    t.needsUpdate = true; malla.visible = true;
+  }};
+}
+const avisoHud = cartel(.6, .07); avisoHud.malla.position.set(0, -.22, -1); camera.add(avisoHud.malla);
+let avisoResta = 0;
+function aviso(texto) { avisoHud.escribir([texto]); avisoResta = 3; }
+const panel = cartel(1.6, .75); panel.malla.position.set(0, 1.08, 0); menu.add(panel.malla);
+
+// ===== Poderes =====
+let inercia = new THREE.Vector3(), tiempoMundo = 0, actual = 0, restaT = 0, restaG = 0, clon = null, tele = null;
+const rastro = [];
+const fantasma = () => {
+  const g = new THREE.Group(), material = basico(0x8ff5ff, .35);
+  agregar(new THREE.CapsuleGeometry(.22, .7, 4, 10), material, 0, -.75, 0, g);
+  agregar(new THREE.SphereGeometry(.18, 12, 8), material, 0, 0, 0, g);
+  return g;
 };
+function telequinesis(mano) {
+  const m = mano || raton, origen = new THREE.Vector3(), dir = new THREE.Vector3();
+  const fuente = m === raton ? camera : m.rayo;
+  fuente.getWorldPosition(origen);
+  dir.set(0, 0, -1).applyQuaternion(fuente.getWorldQuaternion(new THREE.Quaternion()));
+  let mejor = null, angulo = .35;
+  for (const o of objetos) {
+    if (o.userData.zona !== zona_ || o.userData.mano) continue;
+    const d = o.position.clone().sub(origen), a = d.angleTo(dir);
+    if (d.length() < 10 && a < angulo) { mejor = o; angulo = a; }
+  }
+  if (!mejor || m.obj) return aviso('Apunta a un objeto con la mano libre');
+  tele = { o: mejor, m };
+  mejor.userData.mano = m;   // pausa su física mientras vuela
+  aviso('Telequinesis');
+}
+const PODERES = [
+  { nombre: 'Tiempo lento', activar() { restaT = 8; poder.escalaTiempo = .15; scene.fog.near = 5; } },
+  { nombre: 'Gravedad cero', activar() {
+    restaG = 6; poder.gravedad = 0;
+    for (const o of objetos) if (o.userData.zona === zona_ && !o.userData.mano) o.userData.v.y = .5;
+  } },
+  { nombre: 'Clon temporal', activar() {
+    if (clon) scene.remove(clon.g);
+    clon = { g: fantasma(), pasos: rastro.slice(), t: 0 };
+    scene.add(clon.g);
+  } },
+  { nombre: 'Telequinesis', activar: telequinesis }
+];
+const libre = i => modoPrueba || i <= completas();
+function usarPoder(i = actual, mano) {
+  if (!libre(i)) return aviso('Bloqueado: completa ' + i + ' misión(es)');
+  aviso(PODERES[i].nombre);
+  PODERES[i].activar(mano);
+}
+function cambiarPoder() { actual = (actual + 1) % 4; aviso('Poder: ' + PODERES[actual].nombre + (libre(actual) ? '' : ' (bloqueado)')); }
+function cancelarEfectos() {
+  restaT = restaG = 0; poder.escalaTiempo = 1; poder.gravedad = -9.8; scene.fog.near = 12;
+  if (tele) { tele.o.userData.mano = null; tele = null; }
+  if (clon) { scene.remove(clon.g); clon = null; }
+  rastro.length = 0; inercia.set(0, 0, 0);
+}
+let muestra = 0;
+function actualizarJuego(dt) {
+  if (restaT > 0 && (restaT -= dt) <= 0) { poder.escalaTiempo = 1; scene.fog.near = 12; }
+  if (restaG > 0 && (restaG -= dt) <= 0) poder.gravedad = -9.8;
+  if (avisoResta > 0 && (avisoResta -= dt) <= 0) avisoHud.malla.visible = false;
+  const c = cabezaPos();
+  if ((muestra += dt) >= .1) { muestra = 0; rastro.push(c.clone()); if (rastro.length > 50) rastro.shift(); }
+  if (clon) {
+    const p = clon.pasos[Math.floor((clon.t += dt) * 10)];
+    if (p) clon.g.position.copy(p); else { scene.remove(clon.g); clon = null; }
+  }
+  if (tele) {
+    const { o, m } = tele, destino = m.agarre.getWorldPosition(new THREE.Vector3());
+    o.position.lerp(destino, Math.min(1, dt * 6));
+    if (o.position.distanceTo(destino) < .12) {
+      m.obj = o; m.agarre.attach(o); o.position.set(0, 0, 0); tele = null;
+    }
+  }
+  for (const k of coleccion) {
+    if (!k.c.visible) continue;
+    k.c.rotation.y += dt * 2;
+    if (k.z === zona_ && Math.hypot(c.x - k.c.position.x, c.z - k.c.position.z) < .8) {
+      k.c.visible = false;
+      progreso[k.z] |= 1 << k.i;
+      try { localStorage.setItem(CLAVE, JSON.stringify(progreso)); } catch {}
+      const n = completas();
+      aviso(progreso[k.z] !== 7 ? 'Cristal recogido' : n < 4 ? 'Misión lista. Nuevo poder: ' + PODERES[n].nombre : '¡Completaste las 4 misiones!');
+    }
+  }
+}
+function verProgreso() {
+  const n = c => [0, 1, 2].filter(i => c & 1 << i).length;
+  panel.escribir(['Misiones: recoge 3 cristales dorados', ...progreso.map((v, z) => MUNDOS[z] + ': ' + n(v) + '/3' + (v === 7 ? ' completa' : '')),
+    'Poderes (teclas 1 a 4):', ...[0, 2].map(i => [i, i + 1].map(k => PODERES[k].nombre + (libre(k) ? '' : ' [bloqueado]')).join(' / '))]);
+}
+[['Iniciar partida', .55, () => { const z = progreso.findIndex(v => v !== 7); cambiarZona(Math.max(z, 0)); menu.visible = false; aviso('Busca los 3 cristales dorados'); }],
+ ['Progreso', .32, verProgreso],
+ ['Cambiar poder', .09, cambiarPoder],
+ ['Usar poder', -.14, () => { menu.visible = false; usarPoder(actual, manos[1].entrada ? manos[1] : null); }],
+ ['Modo prueba', -.37, () => { modoPrueba = !modoPrueba; aviso('Modo prueba: ' + (modoPrueba ? 'todo desbloqueado' : 'apagado')); }]
+].forEach(([t, y, f]) => { const bt = boton(t, y, f); bt.position.x = -.9; botones.push(bt); });
+addEventListener('keydown', e => { const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0) usarPoder(i); });
+function leerPoderes() {
+  for (const m of manos) {
+    const ahora = !!m.entrada?.gamepad?.buttons[3]?.pressed;   // pulsar el joystick
+    if (ahora && !m.stick) m.entrada.handedness === 'left' ? cambiarPoder() : usarPoder(actual, m);
+    m.stick = ahora;
+  }
+}
 
 // Controles
 const teclas = {};
@@ -571,7 +702,8 @@ function mover(dt) {
   const lado = new THREE.Vector3(-frente.z, 0, frente.x);
   const paso = lado.multiplyScalar(x).addScaledVector(frente, -z);
   if (paso.lengthSq() > 1) paso.normalize();
-  jugador.position.addScaledVector(paso, VELOCIDAD * dt);
+  inercia.lerp(paso, zona_ === 1 ? Math.min(1, dt * 1.5) : 1);   // hielo resbaladizo
+  jugador.position.addScaledVector(inercia, VELOCIDAD * dt);
 
   const d = Math.hypot(jugador.position.x, jugador.position.z);
   if (d > RADIO - .5) jugador.position.multiplyScalar((RADIO - .5) / d);
@@ -585,10 +717,13 @@ renderer.setAnimationLoop(() => {
   leerDuplicar();
   revisarPortales(dt);
   fisica(dt);
-  for (const a of animados) if (a.zona.visible) a.f(t, dt * poder.escalaTiempo);
+  leerPoderes();
+  actualizarJuego(dt);
+  tiempoMundo += dt * poder.escalaTiempo;
+  for (const a of animados) if (a.zona.visible) a.f(tiempoMundo, dt * poder.escalaTiempo);
   for (const m of manos) m.laser.visible = menu.visible;
-  cristal.rotation.y = t * .5;
-  cristal.position.y = 2.4 + Math.sin(t) * .15;
+  cristal.rotation.y = tiempoMundo * .5;
+  cristal.position.y = 2.4 + Math.sin(tiempoMundo) * .15;
   const cabeza = camera.getWorldPosition(new THREE.Vector3());
   for (const p of portales) {
     const cerca = Math.hypot(cabeza.x - p.grupo.position.x, cabeza.z - p.grupo.position.z) < 2.5;
